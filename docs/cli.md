@@ -115,7 +115,8 @@ python -m ontology_spider mcp [flags]
 ### Options
 - `--model <path>`: Optional path to an ontology model to preload into the `default` session on startup.
 - `--backend {auto,prolog,python}`: Reasoner backend selection. (Default: `auto`, which selects Prolog if `swipl` is available, falling back to pure-Python BFS).
-- `--read-only`: Disallows mutating tools (`assert_triple`, `declare_entity`, `retract`, `run_dialog`, `focus`, `constrain`). Default is `False` (in-memory session mutation allowed).
+- `--read-only`: Disallows all 10 mutating tools (`model_load`, `assert_triple`, `declare_entity`, `retract`, `retract_turn`, `run_dialog`, `focus`, `constrain`, `session_save`, `session_restore`). Default is `False` (in-memory session mutation allowed).
+- `--curated-readonly`: Exposes only the compact curated read-only semantic tool surface (`check_readiness`, `check_answerable`, `query`, `explain`, `validate`, `where_am_i`, `engine_info`, `session_list`), rejecting all other tools with `-32001` (implies `--read-only`).
 - `--root <path>`: Root filesystem sandbox directory. Confines all file loads and exports within this path. (Default: current working directory).
 - `--timeout <seconds>`: Per-query execution timeout in seconds. (Default: `10.0`).
 - `--max-inferences <count>`: Maximum inference steps permitted per query before raising an error. (Default: `1000000`).
@@ -125,4 +126,27 @@ python -m ontology_spider mcp [flags]
 ### Example
 ```bash
 python -m ontology_spider mcp --root . --model examples/tutorial.dialog --timeout 5.0 --max-inferences 50000
+```
+
+---
+
+## 7. `bootstrap` — Tabular Ontology Bootstrap
+
+Profiles CSV, JSONL/NDJSON, or JSON tabular datasets, discovers value-confirmed `semantic_fk_to` foreign-key relationships (with dense-integer coincidence guards and `fanout_risk` detection), and exports the resulting `OntologyModel`.
+
+```bash
+python -m ontology_spider bootstrap <path> [--format <fmt>] [--output <path>] [--uri <uri>] [--include-rows] [--min-containment <float>]
+```
+
+### Options
+- `path` (positional, required): Path to a `.csv`, `.jsonl`/`.ndjson`, `.json` file, or a directory containing tabular files.
+- `--format`: Output export format. Choices: `dialog`, `json`, `dot`, `html`. (Default: `dialog`).
+- `--output`, `-o`: Optional destination file path. If omitted, serialized output is printed to stdout.
+- `--uri`: Target ontology URI. (Default: `urn:ontology:tabular`).
+- `--include-rows`: Also emit individual row instances (`row_<table>_<idx>`) alongside table and column schema entities.
+- `--min-containment`: Minimum value-containment threshold (`0.0`–`1.0`) for semantic FK discovery. (Default: `0.85`).
+
+### Example
+```bash
+python -m ontology_spider bootstrap data/ --format dialog --output schema.dialog
 ```

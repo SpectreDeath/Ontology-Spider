@@ -13,6 +13,9 @@ python -m ontology_spider mcp --root .
 # Start server in read-only mode (mutation tools disabled)
 python -m ontology_spider mcp --root . --read-only
 
+# Start server with the compact curated read-only semantic surface (8 tools, implies --read-only)
+python -m ontology_spider mcp --root . --model examples/drones.dialog --curated-readonly
+
 # Start server with explicit timeouts, inference limits, and backend
 python -m ontology_spider mcp --root . --backend python --timeout 5.0 --max-inferences 50000
 ```
@@ -22,8 +25,10 @@ python -m ontology_spider mcp --root . --backend python --timeout 5.0 --max-infe
 ## 2. Server Configuration & Security Sandbox
 
 - **Read-Only Gate (`--read-only`)**:
-  - Default: `read_only=False`. Allows in-memory session mutations (`assert_triple`, `declare_entity`, `retract`, `retract_turn`, `run_dialog`, `focus`, `constrain`, `session_save`, `session_restore`).
-  - Opt-In: `--read-only`. Disallows all 9 mutating tools, returning error code `-32001` (`PermissionError: Server is running in read-only mode`).
+  - Default: `read_only=False`. Allows in-memory session mutations (`model_load`, `assert_triple`, `declare_entity`, `retract`, `retract_turn`, `run_dialog`, `focus`, `constrain`, `session_save`, `session_restore`).
+  - Opt-In: `--read-only`. Hides all 10 mutating tools from `tools/list` and rejects calls with error code `-32001` (`PermissionError: Server is running in read-only mode`).
+- **Curated Read-Only Semantic Surface (`--curated-readonly`)**:
+  - Implies `--read-only` and restricts both `tools/list` and `tools/call` strictly to 8 curated read-only semantic tools (`check_readiness`, `check_answerable`, `query`, `explain`, `validate`, `where_am_i`, `engine_info`, `session_list`). Calls to any unlisted tool return error code `-32001`.
 - **Filesystem Sandbox (`--root`)**:
   - All file load operations (`model_load`, `session_open` with `model_path`) and exports are strictly confined within the `--root` directory via `Path.resolve().relative_to(root_dir)`. Any traversal attempt outside root raises `PermissionError`.
 - **Operational Caps**:
@@ -37,7 +42,7 @@ python -m ontology_spider mcp --root . --backend python --timeout 5.0 --max-infe
 
 ---
 
-## 3. Tool Reference (19 Tools)
+## 3. Tool Reference (21 Tools)
 
 ### Session Management
 1. **`session_open`**:
@@ -51,12 +56,12 @@ python -m ontology_spider mcp --root . --backend python --timeout 5.0 --max-infe
    - Returns: List of all active session identifiers.
 4. **`engine_info`**:
    - Parameters: None.
-   - Returns: Active backend (`prolog` or `python`), available backends, read-only status, root sandbox, session counts, timeout, and inference limits.
+   - Returns: Active backend (`prolog` or `python`), available backends, `read_only`, `curated_readonly`, root sandbox, session counts, timeout, and inference limits.
 
 ### Ontology Authoring & Mutation (Gated by `--read-only`)
 5. **`model_load`**:
-   - Parameters: `session_id` (str), `path` (str, relative to root).
-   - Merges entities and assertions from a file into the target session.
+   - Parameters: `session_id` (str), `path` (str, relative to root), `preserve_curated` (optional bool, default `true`).
+   - Merges entities and assertions from a file into the target session. When `preserve_curated=true` on a non-empty session, preserves human-curated metadata (`description`, `owner`, `certified`, `intent`, `business_term`, entity `name`) across structural reloads and returns `merge_report`.
 6. **`assert_triple`**:
    - Parameters: `session_id` (str), `subject` (str), `predicate` (str), `object` (str), `attributes` (optional dict).
    - Returns: `{"content": [{"type": "text", "text": "Asserted: (s p o) [asrt_id]"}]}`
@@ -81,8 +86,8 @@ python -m ontology_spider mcp --root . --backend python --timeout 5.0 --max-infe
 
 ### Querying, Reasoning & Verification
 13. **`query`**:
-    - Parameters: `session_id` (str), `query` (str, e.g. `"query ancestors of delivery_drone"` or `"query recommend quadcopter [payload_kg=5]"`), `max_results` (optional positive int, default `1000`).
-    - Returns: Summary text and structured `answers` array with derived values, fired rules, proof paths, and provenance assertion IDs. Enforces per-query timeout, inference limits, and `max_results` cap on both Prolog and Python backends.
+    - Parameters: `session_id` (str), `query` (str, e.g. `"query ancestors of delivery_drone"` or `"query recommend quadcopter [payload_kg=5]"`), `max_results` (optional positive int, default `1000`), `truncate_results` (optional bool, default `false`).
+    - Returns: Summary text, structured `answers` array with derived values, fired rules, proof paths, and provenance assertion IDs, plus `truncated`, `total_count`, `returned_count`, `provenance_truncated`, and `evidence_state` (`observed`, `inferred`, `recommended`, `aggregated`, `explained`). When `truncate_results=true`, slices answers to `max_results` instead of raising an error.
 14. **`explain`**:
     - Parameters: `session_id` (str).
     - Returns: Formatted proof trace for the previous query answers.
@@ -92,6 +97,12 @@ python -m ontology_spider mcp --root . --backend python --timeout 5.0 --max-infe
 16. **`export`**:
     - Parameters: `session_id` (str), `format` (str: `"json"`, `"dialog"`, `"dot"`, `"html"`).
     - Returns: Serialized model content.
+20. **`check_readiness`**:
+    - Parameters: `session_id` (optional str, default `"default"`).
+    - Returns: Composite gate `{ready, session_id, backend, entity_count, assertion_count, violation_count, reasons}` checking session existence, backend availability, non-empty assertions, and `0` validation violations.
+21. **`check_answerable`**:
+    - Parameters: `session_id` (optional str, default `"default"`), `query` (optional str), `terms` (optional list[str]), `predicates` (optional list[str]).
+    - Returns: Pre-flight symbol coverage verdict (`status`: `"ANSWERABLE"` or `"UNANSWERABLE_REFUSE"`), `matched_entities`, `matched_predicates`, `matched_attributes`, `missing_terms`, and `difflib` `suggestions`.
 
 ### Conversational Traversal Stack
 17. **`focus`**:
