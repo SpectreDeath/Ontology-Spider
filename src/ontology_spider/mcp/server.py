@@ -14,7 +14,7 @@ from typing import Any
 
 from ontology_spider.engine import Engine
 from ontology_spider.export import to_json
-from ontology_spider.mcp.handlers import dispatch_tool_call
+from ontology_spider.mcp.handlers import CURATED_READONLY_TOOLS, MUTATING_TOOLS, dispatch_tool_call
 from ontology_spider.mcp.schemas import get_mcp_tools_schema
 from ontology_spider.mcp.transport import StdioTransport
 from ontology_spider.seam import load_imported_model
@@ -29,6 +29,7 @@ class MCPServer:
         self,
         transport: StdioTransport | None = None,
         read_only: bool = False,
+        curated_readonly: bool = False,
         root_dir: Path | None = None,
         max_sessions: int = 32,
         max_assertions_per_session: int = 50_000,
@@ -38,7 +39,8 @@ class MCPServer:
         preload_model_path: Path | None = None,
     ) -> None:
         self.transport = transport or StdioTransport()
-        self.read_only = read_only
+        self.curated_readonly = bool(curated_readonly)
+        self.read_only = bool(read_only or curated_readonly)
         self.root_dir = (root_dir or Path.cwd()).resolve()
         self.max_sessions = max_sessions
         self.max_assertions_per_session = max_assertions_per_session
@@ -169,7 +171,12 @@ class MCPServer:
         return {}
 
     def _handle_tools_list(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"tools": get_mcp_tools_schema()}
+        tools = get_mcp_tools_schema()
+        if self.curated_readonly:
+            tools = [t for t in tools if t["name"] in CURATED_READONLY_TOOLS]
+        elif self.read_only:
+            tools = [t for t in tools if t["name"] not in MUTATING_TOOLS]
+        return {"tools": tools}
 
     def _handle_tools_call(self, params: dict[str, Any]) -> dict[str, Any]:
         return dispatch_tool_call(self, params.get("name"), params.get("arguments", {}))

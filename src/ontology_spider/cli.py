@@ -11,6 +11,7 @@ from ontology_spider.dialog import DialogQuery, ParseError, parse_dialog
 from ontology_spider.dialog_runner import DialogSession
 from ontology_spider.elicitation import ElicitationManager, ElicitationState
 from ontology_spider.model import OntologyModel
+from ontology_spider.tabular import TabularModelSource
 from ontology_spider.traversal import TraversalDialogueManager
 from ontology_spider.validation import OntologyValidator, validate_model_hook
 
@@ -214,6 +215,47 @@ def run_repl(file_path: str | None = None) -> int:
     return 0
 
 
+def run_bootstrap(
+    input_path: str,
+    *,
+    format: str = "dialog",
+    output_path: str | None = None,
+    uri: str = "urn:ontology:tabular",
+    include_rows: bool = False,
+    min_containment: float = 0.85,
+) -> int:
+    """Bootstrap an ontology model from CSV/JSONL/JSON tabular sources."""
+    path = Path(input_path)
+    if not path.exists():
+        print(f"Error: Tabular source not found: {path}", file=sys.stderr)
+        return 1
+
+    try:
+        source = TabularModelSource(
+            path,
+            uri=uri,
+            include_rows=include_rows,
+            min_containment=min_containment,
+        )
+        model = source.load()
+        content = export_model(model, format=format)
+        if output_path:
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(content, encoding="utf-8")
+            fk_count = len(source.last_report.get("confirmed_fks", []))
+            print(
+                f"Bootstrapped {model.uri} to {out} ({format}; "
+                f"{len(model.entities)} entities, {len(model.assertions)} assertions, {fk_count} semantic FKs)."
+            )
+        else:
+            print(content)
+        return 0
+    except Exception as err:
+        print(f"Error during bootstrap: {err}", file=sys.stderr)
+        return 3
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dialog",
@@ -272,11 +314,38 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reasoner backend selection",
     )
     mcp_parser.add_argument("--read-only", action="store_true", help="Disallow mutating sessions or models")
+    mcp_parser.add_argument(
+        "--curated-readonly",
+        action="store_true",
+        help="Expose only the curated read-only semantic tool surface (implies --read-only)",
+    )
     mcp_parser.add_argument("--root", default=str(Path.cwd()), help="Root filesystem sandbox path")
     mcp_parser.add_argument("--max-sessions", type=int, default=32, help="Maximum concurrent active sessions (default: 32)")
     mcp_parser.add_argument("--max-assertions", type=int, default=50_000, help="Maximum assertions allowed per session (default: 50000)")
     mcp_parser.add_argument("--timeout", type=float, default=10.0, help="Per-query timeout limit in seconds (default: 10)")
     mcp_parser.add_argument("--max-inferences", type=int, default=1_000_000, help="Maximum inferences allowed per query (default: 1000000)")
+
+    # bootstrap command
+    boot_parser = subparsers.add_parser(
+        "bootstrap",
+        help="Bootstrap an ontology model from CSV, JSONL, or JSON tabular datasets",
+    )
+    boot_parser.add_argument("path", help="Path to CSV/JSONL/JSON file or directory of tabular files")
+    boot_parser.add_argument(
+        "--format",
+        default="dialog",
+        choices=["dialog", "json", "dot", "html"],
+        help="Output export format (default: dialog)",
+    )
+    boot_parser.add_argument("-o", "--output", help="Optional output file path")
+    boot_parser.add_argument("--uri", default="urn:ontology:tabular", help="Target ontology URI")
+    boot_parser.add_argument("--include-rows", action="store_true", help="Include row instances alongside table/column schema")
+    boot_parser.add_argument(
+        "--min-containment",
+        type=float,
+        default=0.85,
+        help="Minimum value containment threshold for semantic FK discovery (default: 0.85)",
+    )
 
     return parser
 
@@ -305,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
         server = MCPServer(
             transport=StdioTransport(),
             read_only=args.read_only,
+            curated_readonly=args.curated_readonly,
             root_dir=Path(args.root),
             max_sessions=args.max_sessions,
             max_assertions_per_session=args.max_assertions,
@@ -315,6 +385,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         server.run()
         return 0
+    elif args.command == "bootstrap":
+        return run_bootstrap(
+            args.path,
+            format=args.format,
+            output_path=args.output,
+            uri=args.uri,
+            include_rows=args.include_rows,
+            min_containment=args.min_containment,
+        )
 
     return 0
 

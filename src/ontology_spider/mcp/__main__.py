@@ -27,6 +27,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Reasoner backend selection",
     )
     parser.add_argument("--read-only", action="store_true", help="Disallow mutating sessions or models")
+    parser.add_argument(
+        "--curated-readonly",
+        action="store_true",
+        help="Expose only the curated read-only semantic tool surface (implies --read-only)",
+    )
     parser.add_argument("--root", default=str(Path.cwd()), help="Root filesystem sandbox path")
     parser.add_argument("--max-sessions", type=int, default=32, help="Maximum concurrent active sessions (default: 32)")
     parser.add_argument("--max-assertions", type=int, default=50_000, help="Maximum assertions allowed per session (default: 50000)")
@@ -40,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     server = MCPServer(
         transport=transport,
         read_only=args.read_only,
+        curated_readonly=args.curated_readonly,
         root_dir=root_path,
         max_sessions=args.max_sessions,
         max_assertions_per_session=args.max_assertions,

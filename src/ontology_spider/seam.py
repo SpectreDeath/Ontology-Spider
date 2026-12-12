@@ -5,7 +5,19 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ontology_spider.tabular import TabularModelSource as TabularModelSource
+
+__all__ = [
+    "DialogModelSource",
+    "ImportCycleError",
+    "JsonModelSource",
+    "ModelSource",
+    "TabularModelSource",
+    "load_imported_model",
+]
 
 from ontology_spider.dialog import (
     DialogAssertion,
@@ -198,3 +210,12 @@ class DialogModelSource(ModelSource):
                 )
 
         return model
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy re-export of optional seam adapters without circular imports."""
+    if name == "TabularModelSource":
+        from ontology_spider.tabular import TabularModelSource
+
+        return TabularModelSource
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

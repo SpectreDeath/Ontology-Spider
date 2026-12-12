@@ -13,8 +13,28 @@ from ontology_spider.entropy import (
     rank_discriminating_attributes as rank_discriminating_attributes,
 )
 from ontology_spider.export import to_dialog, to_dot, to_html, to_json
-from ontology_spider.model import OntologyModel
+from ontology_spider.grounding import (
+    classify_evidence_state as classify_evidence_state,
+)
+from ontology_spider.grounding import (
+    verify_grounded_response as verify_grounded_response,
+)
+from ontology_spider.model import (
+    DEFAULT_CURATED_ATTRS as DEFAULT_CURATED_ATTRS,
+)
+from ontology_spider.model import (
+    OntologyModel,
+)
+from ontology_spider.model import (
+    merge_curated_model as merge_curated_model,
+)
 from ontology_spider.seam import DialogModelSource, JsonModelSource, ModelSource
+from ontology_spider.tabular import (
+    TabularModelSource as TabularModelSource,
+)
+from ontology_spider.tabular import (
+    bootstrap_from_tables as bootstrap_from_tables,
+)
 from ontology_spider.validation import OntologyValidator
 
 
@@ -39,10 +59,21 @@ def load_model(source: str | Path | ModelSource) -> OntologyModel:
     return DialogModelSource(s).load()
 
 
-def run_query(model: OntologyModel, query_str: str, *, max_results: int | None = None) -> QueryResult:
+def run_query(
+    model: OntologyModel,
+    query_str: str,
+    *,
+    max_results: int | None = None,
+    truncate_results: bool = False,
+) -> QueryResult:
     """Execute a query against a model, returning answers, explanations, and provenance."""
     engine = Engine()
-    return engine.query(model, query_str, max_results=max_results)
+    return engine.query(
+        model,
+        query_str,
+        max_results=max_results,
+        truncate_results=truncate_results,
+    )
 
 
 def validate_model(model: OntologyModel) -> list[dict[str, Any]]:

@@ -66,12 +66,16 @@ class ReasonerResult:
     query_goal: str
     answers: list[ReasonerAnswer]
     raw_response: dict[str, Any] = field(default_factory=dict)
+    truncated: bool = False
+    total_count: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "query_goal": self.query_goal,
             "answers": [a.to_dict() for a in self.answers],
             "raw_response": self.raw_response,
+            "truncated": self.truncated,
+            "total_count": self.total_count if self.total_count is not None else len(self.answers),
         }
 
 
@@ -88,6 +92,7 @@ class QuerySpec:
     timeout_seconds: float = 10.0
     max_inferences: int = 1_000_000
     max_results: int | None = None
+    truncate_results: bool = False
 
 
 class QueryExecutionError(Exception):

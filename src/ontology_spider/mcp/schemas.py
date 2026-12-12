@@ -42,6 +42,10 @@ def get_mcp_tools_schema() -> list[dict[str, Any]]:
                 "properties": {
                     "session_id": {"type": "string"},
                     "path": {"type": "string", "description": "File path relative to server root."},
+                    "preserve_curated": {
+                        "type": "boolean",
+                        "description": "Preserve existing curated entity/assertion metadata on reload (default: true).",
+                    },
                 },
                 "required": ["session_id", "path"],
             },
@@ -147,6 +151,10 @@ def get_mcp_tools_schema() -> list[dict[str, Any]]:
                         "minimum": 1,
                         "description": "Optional maximum result count before raising QueryExecutionError (default: 1000).",
                     },
+                    "truncate_results": {
+                        "type": "boolean",
+                        "description": "If true, deterministically slice answers to max_results and mark truncated=true instead of raising (default: false).",
+                    },
                 },
                 "required": ["session_id", "query"],
             },
@@ -220,5 +228,36 @@ def get_mcp_tools_schema() -> list[dict[str, Any]]:
             "name": "engine_info",
             "description": "Return reasoner backend availability, version, and performance info.",
             "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "check_readiness",
+            "description": "Verify active session, healthy reasoner backend, non-empty assertions, and zero validation violations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "Target session ID (default: 'default')."},
+                },
+            },
+        },
+        {
+            "name": "check_answerable",
+            "description": "Pre-flight symbol coverage check returning ANSWERABLE or UNANSWERABLE_REFUSE before running queries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "Target session ID (default: 'default')."},
+                    "query": {"type": "string", "description": "Optional dialog or natural-language query string to check."},
+                    "terms": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional explicit entity or attribute terms required by the question.",
+                    },
+                    "predicates": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional explicit relation predicates required by the question.",
+                    },
+                },
+            },
         },
     ]

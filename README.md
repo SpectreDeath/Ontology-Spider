@@ -67,7 +67,7 @@ pip install -e ".[dev]"
 When installed, the `dialog` command is available as a CLI entrypoint (identical to `python -m ontology_spider.cli` or `python -m ontology_spider`).
 
 ### Running Tests & Coverage
-The test suite contains 120 unit tests with >=90% statement coverage:
+The test suite contains 135 unit tests with >=90% statement coverage:
 ```bash
 # Run all tests (via pytest or unittest)
 pytest
@@ -82,7 +82,7 @@ coverage report --fail-under=90
 
 ## CLI Usage
 
-Ontology-Spider provides 6 CLI subcommands:
+Ontology-Spider provides 7 CLI subcommands:
 
 ### 1. Run a `.dialog` Script (`run`)
 Batch-executes an authoring script, evaluates queries, and prints formatted answers and explanations:
@@ -128,9 +128,15 @@ python -m ontology_spider.cli elicit --output my_ontology.dialog
 ```
 
 ### 6. Model Context Protocol Server (`mcp`)
-Starts an MCP stdio server over NDJSON/JSON-RPC 2.0 with session isolation, reasoner selection, and timeout/assertion caps:
+Starts an MCP stdio server over NDJSON/JSON-RPC 2.0 with session isolation, reasoner selection, `--curated-readonly` semantic surface filtering, and timeout/assertion caps:
 ```bash
 python -m ontology_spider.cli mcp --model examples/drones.dialog --backend auto
+```
+
+### 7. Bootstrap from Tabular Data (`bootstrap`)
+Profiles CSV, JSONL, or JSON datasets, discovers value-confirmed semantic foreign keys with dense-integer coincidence guards, and exports the bootstrapped ontology model:
+```bash
+python -m ontology_spider.cli bootstrap data/ --format dialog -o schema.dialog
 ```
 
 ---
@@ -188,9 +194,11 @@ Ontology-Spider/
 │   ├── traversal.py            # TraversalFrame stack & conversational focus
 │   ├── validation.py           # OntologyValidator & schema constraints
 │   ├── export.py               # Multi-format serializers (JSON, Dialog, DOT, HTML)
+│   ├── tabular.py              # Zero-dependency TabularModelSource & semantic FK discovery
+│   ├── grounding.py            # Evidence-state classifier & answer-grounding verification
 │   ├── seam.py                 # Pluggable ModelSource abstraction
 │   ├── api.py                  # High-level public facade
-│   ├── cli.py                  # 6 CLI subcommands (run, repl, validate, export, elicit, mcp)
+│   ├── cli.py                  # 7 CLI subcommands (run, repl, validate, export, elicit, mcp, bootstrap)
 │   ├── reasoning/              # Dual reasoner architecture
 │   │   ├── base.py             # Reasoner protocol, QuerySpec, Explanation, ReasonerResult
 │   │   └── python_backend.py   # Pure-Python BFS & graph reasoner implementation
@@ -200,9 +208,9 @@ Ontology-Spider/
 │   │   ├── worker.py           # Long-lived persistent Prolog worker process
 │   │   └── translator.py       # Bi-directional Prolog <-> Model translation
 │   ├── mcp/                    # Model Context Protocol stdio server
-│   │   ├── server.py           # JSON-RPC 2.0 tool and resource dispatcher (19 tools, 3 resource schemes)
-│   │   ├── handlers.py         # Tool dispatch handlers & 9 mutating-tool read-only guard
-│   │   ├── schemas.py          # MCP tool schema catalog (19 tools)
+│   │   ├── server.py           # JSON-RPC 2.0 tool and resource dispatcher (21 tools, 3 resource schemes)
+│   │   ├── handlers.py         # Tool dispatch handlers & 10 mutating-tool / curated read-only guards
+│   │   ├── schemas.py          # MCP tool schema catalog (21 tools)
 │   │   ├── transport.py        # Stdio NDJSON transport with Content-Length framing support
 │   │   └── __main__.py         # Standalone entrypoint (python -m ontology_spider.mcp)
 │   └── harness/                # Testing, synthetic topology, & benchmark harness
@@ -215,12 +223,12 @@ Ontology-Spider/
 │   ├── tutorial.dialog         # Getting-started tutorial corpus
 │   ├── drones.dialog           # Comprehensive UAV & subsystem benchmark
 │   └── vault_adapter.py        # Reference Seam adapter implementation
-├── tests/                      # Unit and integration test suite (120 unit tests, >=90% statement coverage)
+├── tests/                      # Unit and integration test suite (135 unit tests, >=90% statement coverage)
 └── docs/                       # Specifications and reference manuals
     ├── architecture.md         # System architecture, pipeline DAG, trust model, & deferred list
     ├── api.md                  # Python API reference
-    ├── cli.md                  # Command-line interface reference (6 subcommands)
-    ├── mcp.md                  # Model Context Protocol server reference (19 tools, 3 resource schemes)
+    ├── cli.md                  # Command-line interface reference (7 subcommands)
+    ├── mcp.md                  # Model Context Protocol server reference (21 tools, 3 resource schemes)
     ├── harness.md              # Testing, parity, and benchmark harness reference
     ├── language_reference.md   # .dialog grammar & query syntax
     ├── semantics.md            # Canonical reasoning semantics & answer contracts
@@ -235,8 +243,8 @@ Ontology-Spider/
 
 - [System Architecture](docs/architecture.md): Complete pipeline map, import DAG, reasoner selection, trust boundaries, and deferred capabilities.
 - [Python API Reference](docs/api.md): Programmatic reference for `load_model`, `run_query`, `validate_model`, and `export_model`.
-- [CLI Reference](docs/cli.md): Command-line guide covering all 6 subcommands (`run`, `repl`, `validate`, `export`, `elicit`, `mcp`).
-- [MCP Server Reference](docs/mcp.md): Model Context Protocol stdio server reference, 19 tools, 3 resources, and sandbox bounds.
+- [CLI Reference](docs/cli.md): Command-line guide covering all 7 subcommands (`run`, `repl`, `validate`, `export`, `elicit`, `mcp`, `bootstrap`).
+- [MCP Server Reference](docs/mcp.md): Model Context Protocol stdio server reference, 21 tools, 3 resources, and sandbox bounds.
 - [Testing & Benchmark Harness](docs/harness.md): Performance budgets, parity evaluator, property testing, and 5 corpus scenarios.
 - [Language Reference](docs/language_reference.md): Grammar and query specification for `.dialog` files.
 - [Semantics & Reasoning](docs/semantics.md): Canonical reasoning semantics, explanation format, and answer contracts.

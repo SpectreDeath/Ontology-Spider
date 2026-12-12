@@ -27,6 +27,27 @@ BUILTIN_SCHEMA_PREDICATES = frozenset({
     ACYCLIC,
 })
 
+DEFAULT_CURATED_ATTRS: tuple[str, ...] = (
+    "description",
+    "owner",
+    "certified",
+    "intent",
+    "business_term",
+)
+
+
+def _is_non_empty_curated(value: Any) -> bool:
+    """Return True when a curated attribute value carries meaningful content."""
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict, set, frozenset)):
+        return len(value) > 0
+    return True
+
 
 def normalize_attr_scalar(value: Any) -> str:
     """Normalize attribute scalars consistently across Python, .dialog, and Prolog."""
@@ -404,3 +425,114 @@ class OntologyModel:
                 attributes=asrt.attributes,
             )
         return model
+
+    def merge_curated(
+        self,
+        refreshed: OntologyModel,
+        *,
+        curated_attrs: tuple[str, ...] = DEFAULT_CURATED_ATTRS,
+        preserve_existing_assertions: bool = False,
+    ) -> tuple[OntologyModel, dict[str, Any]]:
+        """Refresh structural state from *refreshed* while preserving curated metadata."""
+        return merge_curated_model(
+            self,
+            refreshed,
+            curated_attrs=curated_attrs,
+            preserve_existing_assertions=preserve_existing_assertions,
+        )
+
+
+def merge_curated_model(
+    existing: OntologyModel,
+    refreshed: OntologyModel,
+    *,
+    curated_attrs: tuple[str, ...] = DEFAULT_CURATED_ATTRS,
+    preserve_existing_assertions: bool = False,
+) -> tuple[OntologyModel, dict[str, Any]]:
+    """Refresh structural topology/assertions while preserving human-curated metadata."""
+    merged = OntologyModel(uri=refreshed.uri or existing.uri)
+    curated_set = set(curated_attrs)
+
+    existing_by_triple: dict[tuple[str, str, str], list[Assertion]] = {}
+    for ex_asrt in existing.assertions.values():
+        key = (ex_asrt.relation.subject, ex_asrt.relation.predicate, ex_asrt.relation.object)
+        existing_by_triple.setdefault(key, []).append(ex_asrt)
+
+    entities_added = 0
+    entities_updated = 0
+    entities_removed = 0
+    curated_fields_preserved = 0
+    assertions_refreshed = 0
+    assertions_preserved = 0
+
+    for eid, ref_ent in refreshed.entities.items():
+        attrs = dict(ref_ent.attributes)
+        name = ref_ent.name
+        ex_ent = existing.entities.get(eid)
+        if ex_ent is not None:
+            entities_updated += 1
+            if not name and ex_ent.name:
+                name = ex_ent.name
+                curated_fields_preserved += 1
+            for k in curated_set:
+                if k in ex_ent.attributes and _is_non_empty_curated(ex_ent.attributes[k]):
+                    attrs[k] = ex_ent.attributes[k]
+                    curated_fields_preserved += 1
+        else:
+            entities_added += 1
+        merged.add_entity(Entity(id=eid, name=name, attributes=attrs))
+
+    for eid, ex_ent in existing.entities.items():
+        if eid not in refreshed.entities:
+            if preserve_existing_assertions:
+                merged.add_entity(
+                    Entity(id=ex_ent.id, name=ex_ent.name, attributes=dict(ex_ent.attributes))
+                )
+            else:
+                entities_removed += 1
+
+    if preserve_existing_assertions:
+        refreshed_triples = {
+            (a.relation.subject, a.relation.predicate, a.relation.object)
+            for a in refreshed.assertions.values()
+        }
+        for ex_asrt in existing.assertions.values():
+            triple = (
+                ex_asrt.relation.subject,
+                ex_asrt.relation.predicate,
+                ex_asrt.relation.object,
+            )
+            if triple not in refreshed_triples:
+                merged.add_assertion(
+                    relation=ex_asrt.relation,
+                    provenance=ex_asrt.provenance,
+                    assertion_id=ex_asrt.assertion_id,
+                    attributes=ex_asrt.attributes,
+                )
+                assertions_preserved += 1
+
+    for asrt in refreshed.assertions.values():
+        attrs = dict(asrt.attributes)
+        triple = (asrt.relation.subject, asrt.relation.predicate, asrt.relation.object)
+        for ex_asrt in existing_by_triple.get(triple, ()):
+            for k in curated_set:
+                if k in ex_asrt.attributes and _is_non_empty_curated(ex_asrt.attributes[k]):
+                    attrs[k] = ex_asrt.attributes[k]
+                    curated_fields_preserved += 1
+        merged.add_assertion(
+            relation=asrt.relation,
+            provenance=asrt.provenance,
+            assertion_id=asrt.assertion_id,
+            attributes=attrs,
+        )
+        assertions_refreshed += 1
+
+    report: dict[str, Any] = {
+        "entities_added": entities_added,
+        "entities_updated": entities_updated,
+        "entities_removed": entities_removed,
+        "curated_fields_preserved": curated_fields_preserved,
+        "assertions_refreshed": assertions_refreshed,
+        "assertions_preserved": assertions_preserved,
+    }
+    return merged, report

@@ -133,7 +133,13 @@ class TraversalDialogueManager:
             msg += f" Aborted conflicting subdialogue frames: {', '.join(aborted_frames)}."
         return msg
 
-    def query(self, query_text: str, *, max_results: int | None = None) -> DialogTurnResult:
+    def query(
+        self,
+        query_text: str,
+        *,
+        max_results: int | None = None,
+        truncate_results: bool = False,
+    ) -> DialogTurnResult:
         """Execute a query turn within the active conversational frame."""
         clean = query_text.strip()
         doc = parse_dialog(f"dialog {self.model.uri}\n{clean}")
@@ -162,7 +168,11 @@ class TraversalDialogueManager:
                 line_num=stmt.line_num,
             )
 
-        result = self.session.execute_statement(stmt, max_results=max_results)
+        result = self.session.execute_statement(
+            stmt,
+            max_results=max_results,
+            truncate_results=truncate_results,
+        )
 
         # Apply active frame constraints to filter returned answers when appropriate
         if self.current_frame.active_constraints and result.answers:
@@ -213,12 +223,18 @@ class TraversalDialogueManager:
                 summary_text=f"{result.summary_text} [frame-filtered: {len(filtered_answers)} remaining]",
                 answers=filtered_answers,
                 raw_query=result.raw_query,
+                truncated=result.truncated,
+                total_count=result.total_count,
+                provenance_truncated=result.provenance_truncated,
+                evidence_state=result.evidence_state,
             )
             if self.session.last_query_result:
                 self.session.last_query_result = ReasonerResult(
                     query_goal=self.session.last_query_result.query_goal,
                     answers=filtered_answers,
                     raw_response=self.session.last_query_result.raw_response,
+                    truncated=result.truncated,
+                    total_count=result.total_count,
                 )
 
         self.current_frame.query_goal = clean

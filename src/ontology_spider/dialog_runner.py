@@ -13,6 +13,7 @@ from ontology_spider.dialog import (
     DialogQuery,
     parse_dialog,
 )
+from ontology_spider.grounding import classify_evidence_state, has_provenance_truncation
 from ontology_spider.model import (
     Assertion,
     OntologyModel,
@@ -39,6 +40,10 @@ class DialogTurnResult:
     summary_text: str
     answers: list[ReasonerAnswer] = field(default_factory=list)
     raw_query: DialogQuery | None = None
+    truncated: bool = False
+    total_count: int | None = None
+    provenance_truncated: bool = False
+    evidence_state: str = "inferred"
 
 
 class DialogSession:
@@ -68,6 +73,7 @@ class DialogSession:
         stmt: DialogImport | DialogEntityDecl | DialogAssertion | DialogQuery,
         *,
         max_results: int | None = None,
+        truncate_results: bool = False,
     ) -> DialogTurnResult:
         self.turn_counter += 1
         turn_id = f"turn_{self.turn_counter}"
@@ -131,7 +137,12 @@ class DialogSession:
             return res
 
         if isinstance(stmt, DialogQuery):
-            res = self._execute_query(stmt, turn_id, max_results=max_results)
+            res = self._execute_query(
+                stmt,
+                turn_id,
+                max_results=max_results,
+                truncate_results=truncate_results,
+            )
             self.history.append(res)
             return res
 
@@ -155,7 +166,11 @@ class DialogSession:
         return int(cap)
 
     def _execute_degraded_query(
-        self, query: DialogQuery, *, max_results: int | None = None
+        self,
+        query: DialogQuery,
+        *,
+        max_results: int | None = None,
+        truncate_results: bool = False,
     ) -> ReasonerResult:
         cls_name = query.object or query.subject or ""
         f_val = self._coerce_val(query.filter_val) if query.filter_val is not None else None
@@ -171,22 +186,35 @@ class DialogSession:
             timeout_seconds=float(self.timeout_seconds),
             max_inferences=int(self.max_inferences),
             max_results=eff_cap,
+            truncate_results=truncate_results,
         )
         return PythonReasoner(max_results=eff_cap).query(self.model, spec)
 
     def _execute_query(
-        self, query: DialogQuery, turn_id: str, *, max_results: int | None = None
+        self,
+        query: DialogQuery,
+        turn_id: str,
+        *,
+        max_results: int | None = None,
+        truncate_results: bool = False,
     ) -> DialogTurnResult:
         eff_cap = self._effective_max_results(max_results)
+        ev_state = classify_evidence_state(query.kind)
         if query.kind == "explain":
             if query.subquery is not None:
-                self._execute_query(query.subquery, turn_id, max_results=eff_cap)
+                self._execute_query(
+                    query.subquery,
+                    turn_id,
+                    max_results=eff_cap,
+                    truncate_results=truncate_results,
+                )
 
             if not self.last_query_result or not self.last_query_result.answers:
                 return DialogTurnResult(
                     statement_type="explain",
                     summary_text="No preceding query answer to explain.",
                     raw_query=query,
+                    evidence_state=ev_state,
                 )
             lines = ["Explanation for previous answers:"]
             for idx, ans in enumerate(self.last_query_result.answers, start=1):
@@ -200,6 +228,10 @@ class DialogSession:
                 summary_text="\n".join(lines),
                 answers=self.last_query_result.answers,
                 raw_query=query,
+                truncated=self.last_query_result.truncated,
+                total_count=self.last_query_result.total_count,
+                provenance_truncated=has_provenance_truncation(self.last_query_result.answers),
+                evidence_state=ev_state,
             )
 
         # Query kinds: lookup, ancestors, transitive, filter, pattern, recommend
@@ -233,13 +265,21 @@ class DialogSession:
                 )
                 answers.append(ans)
 
-            if len(answers) > eff_cap:
-                raise QueryExecutionError(
-                    f"Query result count ({len(answers)}) exceeds max_results cap ({eff_cap})."
-                )
+            total_count = len(answers)
+            was_truncated = False
+            if total_count > eff_cap:
+                if truncate_results:
+                    answers = answers[:eff_cap]
+                    was_truncated = True
+                else:
+                    raise QueryExecutionError(
+                        f"Query result count ({total_count}) exceeds max_results cap ({eff_cap})."
+                    )
             reasoner_res = ReasonerResult(
                 query_goal=f"lookup({subject})",
                 answers=answers,
+                truncated=was_truncated,
+                total_count=total_count,
             )
             self.last_query_result = reasoner_res
             summary = f"Found {len(answers)} facts for '{subject}'."
@@ -248,6 +288,10 @@ class DialogSession:
                 summary_text=summary,
                 answers=answers,
                 raw_query=query,
+                truncated=was_truncated,
+                total_count=total_count,
+                provenance_truncated=has_provenance_truncation(answers),
+                evidence_state=ev_state,
             )
 
         if query.kind == "ancestors":
@@ -257,11 +301,14 @@ class DialogSession:
                 timeout_seconds=float(self.timeout_seconds),
                 max_inferences=int(self.max_inferences),
                 max_results=eff_cap,
+                truncate_results=truncate_results,
             )
             if not getattr(self.reasoner, "is_available", False):
                 if not self.allow_degraded_fallback:
                     raise PrologUnavailableError("SWI-Prolog (swipl) was not found.")
-                reasoner_res = self._execute_degraded_query(query, max_results=eff_cap)
+                reasoner_res = self._execute_degraded_query(
+                    query, max_results=eff_cap, truncate_results=truncate_results
+                )
                 prefix = "[Degraded Mode: swipl unavailable] "
             else:
                 reasoner_res = self.reasoner.query(self.model, spec)
@@ -274,6 +321,10 @@ class DialogSession:
                 summary_text=summary,
                 answers=reasoner_res.answers,
                 raw_query=query,
+                truncated=reasoner_res.truncated,
+                total_count=reasoner_res.total_count if reasoner_res.total_count is not None else len(reasoner_res.answers),
+                provenance_truncated=has_provenance_truncation(reasoner_res.answers),
+                evidence_state=ev_state,
             )
 
         if query.kind == "transitive":
@@ -284,11 +335,14 @@ class DialogSession:
                 timeout_seconds=float(self.timeout_seconds),
                 max_inferences=int(self.max_inferences),
                 max_results=eff_cap,
+                truncate_results=truncate_results,
             )
             if not getattr(self.reasoner, "is_available", False):
                 if not self.allow_degraded_fallback:
                     raise PrologUnavailableError("SWI-Prolog (swipl) was not found.")
-                reasoner_res = self._execute_degraded_query(query, max_results=eff_cap)
+                reasoner_res = self._execute_degraded_query(
+                    query, max_results=eff_cap, truncate_results=truncate_results
+                )
                 prefix = "[Degraded Mode: swipl unavailable] "
             else:
                 reasoner_res = self.reasoner.query(self.model, spec)
@@ -301,6 +355,10 @@ class DialogSession:
                 summary_text=summary,
                 answers=reasoner_res.answers,
                 raw_query=query,
+                truncated=reasoner_res.truncated,
+                total_count=reasoner_res.total_count if reasoner_res.total_count is not None else len(reasoner_res.answers),
+                provenance_truncated=has_provenance_truncation(reasoner_res.answers),
+                evidence_state=ev_state,
             )
 
         if query.kind == "recommend":
@@ -316,11 +374,14 @@ class DialogSession:
                 timeout_seconds=float(self.timeout_seconds),
                 max_inferences=int(self.max_inferences),
                 max_results=eff_cap,
+                truncate_results=truncate_results,
             )
             if not getattr(self.reasoner, "is_available", False):
                 if not self.allow_degraded_fallback:
                     raise PrologUnavailableError("SWI-Prolog (swipl) was not found.")
-                reasoner_res = self._execute_degraded_query(query, max_results=eff_cap)
+                reasoner_res = self._execute_degraded_query(
+                    query, max_results=eff_cap, truncate_results=truncate_results
+                )
                 prefix = "[Degraded Mode: swipl unavailable] "
             else:
                 reasoner_res = self.reasoner.query(self.model, spec)
@@ -338,6 +399,10 @@ class DialogSession:
                 summary_text=summary,
                 answers=reasoner_res.answers,
                 raw_query=query,
+                truncated=reasoner_res.truncated,
+                total_count=reasoner_res.total_count if reasoner_res.total_count is not None else len(reasoner_res.answers),
+                provenance_truncated=has_provenance_truncation(reasoner_res.answers),
+                evidence_state=ev_state,
             )
 
         if query.kind == "filter":
@@ -369,13 +434,21 @@ class DialogSession:
                 )
                 for a in matching
             ]
-            if len(answers) > eff_cap:
-                raise QueryExecutionError(
-                    f"Query result count ({len(answers)}) exceeds max_results cap ({eff_cap})."
-                )
+            total_count = len(answers)
+            was_truncated = False
+            if total_count > eff_cap:
+                if truncate_results:
+                    answers = answers[:eff_cap]
+                    was_truncated = True
+                else:
+                    raise QueryExecutionError(
+                        f"Query result count ({total_count}) exceeds max_results cap ({eff_cap})."
+                    )
             reasoner_res = ReasonerResult(
                 query_goal=f"filter({query.predicate}, {query.filter_key}={query.filter_val})",
                 answers=answers,
+                truncated=was_truncated,
+                total_count=total_count,
             )
             self.last_query_result = reasoner_res
             summary = f"Filtered {query.predicate} ({query.filter_key}={query.filter_val}): {len(answers)} matches"
@@ -384,6 +457,10 @@ class DialogSession:
                 summary_text=summary,
                 answers=answers,
                 raw_query=query,
+                truncated=was_truncated,
+                total_count=total_count,
+                provenance_truncated=has_provenance_truncation(answers),
+                evidence_state=ev_state,
             )
 
 
@@ -396,11 +473,14 @@ class DialogSession:
                 timeout_seconds=float(self.timeout_seconds),
                 max_inferences=int(self.max_inferences),
                 max_results=eff_cap,
+                truncate_results=truncate_results,
             )
             if not getattr(self.reasoner, "is_available", False):
                 if not self.allow_degraded_fallback:
                     raise PrologUnavailableError("SWI-Prolog (swipl) was not found.")
-                reasoner_res = self._execute_degraded_query(query, max_results=eff_cap)
+                reasoner_res = self._execute_degraded_query(
+                    query, max_results=eff_cap, truncate_results=truncate_results
+                )
                 prefix = "[Degraded Mode: swipl unavailable] "
             else:
                 reasoner_res = self.reasoner.query(self.model, spec)
@@ -416,11 +496,20 @@ class DialogSession:
                 summary_text=summary,
                 answers=reasoner_res.answers,
                 raw_query=query,
+                truncated=reasoner_res.truncated,
+                total_count=reasoner_res.total_count if reasoner_res.total_count is not None else len(reasoner_res.answers),
+                provenance_truncated=has_provenance_truncation(reasoner_res.answers),
+                evidence_state=ev_state,
             )
 
 
         if query.kind == "count" and query.subquery is not None:
-            inner = self._execute_query(query.subquery, turn_id, max_results=eff_cap)
+            inner = self._execute_query(
+                query.subquery,
+                turn_id,
+                max_results=eff_cap,
+                truncate_results=truncate_results,
+            )
             count_val = len(inner.answers)
             count_ans = ReasonerAnswer(
                 value=count_val,
@@ -434,6 +523,8 @@ class DialogSession:
             reasoner_res = ReasonerResult(
                 query_goal="count",
                 answers=[count_ans],
+                truncated=False,
+                total_count=1,
             )
             self.last_query_result = reasoner_res
             return DialogTurnResult(
@@ -441,6 +532,10 @@ class DialogSession:
                 summary_text=f"Count: {count_val}",
                 answers=[count_ans],
                 raw_query=query,
+                truncated=False,
+                total_count=1,
+                provenance_truncated=False,
+                evidence_state=ev_state,
             )
 
         if query.kind in ("path", "not"):
@@ -452,11 +547,14 @@ class DialogSession:
                 timeout_seconds=float(self.timeout_seconds),
                 max_inferences=int(self.max_inferences),
                 max_results=eff_cap,
+                truncate_results=truncate_results,
             )
             if not getattr(self.reasoner, "is_available", False):
                 if not self.allow_degraded_fallback:
                     raise PrologUnavailableError("SWI-Prolog (swipl) was not found.")
-                reasoner_res = self._execute_degraded_query(query, max_results=eff_cap)
+                reasoner_res = self._execute_degraded_query(
+                    query, max_results=eff_cap, truncate_results=truncate_results
+                )
                 prefix = "[Degraded Mode: swipl unavailable] "
             else:
                 reasoner_res = self.reasoner.query(self.model, spec)
@@ -470,6 +568,10 @@ class DialogSession:
                 summary_text=summary,
                 answers=reasoner_res.answers,
                 raw_query=query,
+                truncated=reasoner_res.truncated,
+                total_count=reasoner_res.total_count if reasoner_res.total_count is not None else len(reasoner_res.answers),
+                provenance_truncated=has_provenance_truncation(reasoner_res.answers),
+                evidence_state=ev_state,
             )
 
         raise ValueError(f"Unsupported query kind: {query.kind}")

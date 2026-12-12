@@ -71,6 +71,7 @@ class PythonReasoner(Reasoner):
         timeout_seconds: float = 10.0,
         max_inferences: int = 1_000_000,
         max_results: int | None = None,
+        truncate_results: bool = False,
         **kwargs: Any,
     ) -> ReasonerResult:
         if isinstance(spec, QuerySpec) or hasattr(spec, "kind"):
@@ -90,12 +91,14 @@ class PythonReasoner(Reasoner):
                 timeout_seconds=float(timeout_seconds),
                 max_inferences=int(max_inferences),
                 max_results=max_results,
+                truncate_results=truncate_results,
             )
 
         spec_cap = getattr(actual_spec, "max_results", None)
         eff_cap = spec_cap if spec_cap is not None else (max_results if max_results is not None else self.max_results)
         if isinstance(eff_cap, bool) or not isinstance(eff_cap, int) or eff_cap <= 0:
             raise ValueError("max_results must be a positive integer")
+        eff_truncate = bool(getattr(actual_spec, "truncate_results", False) or truncate_results)
 
         tracker = _PythonQueryTracker(
             actual_spec.timeout_seconds, actual_spec.max_inferences
@@ -146,10 +149,20 @@ class PythonReasoner(Reasoner):
         else:
             result = ReasonerResult(query_goal=actual_spec.kind, answers=[])
 
-        if len(result.answers) > eff_cap:
+        total = len(result.answers)
+        if total > eff_cap:
+            if eff_truncate:
+                return ReasonerResult(
+                    query_goal=result.query_goal,
+                    answers=result.answers[:eff_cap],
+                    raw_response=result.raw_response,
+                    truncated=True,
+                    total_count=total,
+                )
             raise QueryExecutionError(
-                f"Query result count ({len(result.answers)}) exceeds max_results cap ({eff_cap})."
+                f"Query result count ({total}) exceeds max_results cap ({eff_cap})."
             )
+        result.total_count = total
         return result
 
     def _query_lookup(

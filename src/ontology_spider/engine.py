@@ -16,6 +16,7 @@ from ontology_spider.dialog import (
     DialogQuery,
     parse_dialog,
 )
+from ontology_spider.grounding import classify_evidence_state
 from ontology_spider.model import (
     Assertion,
     OntologyModel,
@@ -44,6 +45,10 @@ class QueryResult:
     answers: list[dict[str, Any]] = field(default_factory=list)
     raw_answers: list[ReasonerAnswer] = field(default_factory=list)
     explanation: Explanation | None = None
+    truncated: bool = False
+    total_count: int | None = None
+    provenance_truncated: bool = False
+    evidence_state: str = "inferred"
 
     def __getitem__(self, key: str) -> Any:
         if key == "query":
@@ -56,6 +61,14 @@ class QueryResult:
             return self.answers
         elif key == "explanation":
             return self.explanation
+        elif key == "truncated":
+            return self.truncated
+        elif key == "total_count":
+            return self.total_count if self.total_count is not None else len(self.answers)
+        elif key == "provenance_truncated":
+            return self.provenance_truncated
+        elif key == "evidence_state":
+            return self.evidence_state
         raise KeyError(key)
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -71,6 +84,10 @@ class QueryResult:
             "summary": self.summary,
             "answers": self.answers,
             "explanation": self.explanation.to_dict() if self.explanation else None,
+            "truncated": self.truncated,
+            "total_count": self.total_count if self.total_count is not None else len(self.answers),
+            "provenance_truncated": self.provenance_truncated,
+            "evidence_state": self.evidence_state,
         }
 
 
@@ -110,7 +127,13 @@ class Session:
         self.history: list[QueryResult] = []
         self.last_query_result: QueryResult | None = None
 
-    def execute(self, text: str) -> list[QueryResult]:
+    def execute(
+        self,
+        text: str,
+        *,
+        max_results: int | None = None,
+        truncate_results: bool = False,
+    ) -> list[QueryResult]:
         """Execute one or more .dialog statements."""
         clean = text.strip()
         if not clean:
@@ -119,7 +142,11 @@ class Session:
         doc = parse_dialog(f"dialog {self.model.uri}\n{clean}")
         results: list[QueryResult] = []
         for stmt in doc.statements:
-            res = self.execute_statement(stmt)
+            res = self.execute_statement(
+                stmt,
+                max_results=max_results,
+                truncate_results=truncate_results,
+            )
             results.append(res)
             self.history.append(res)
         return results
@@ -129,6 +156,7 @@ class Session:
         stmt: DialogImport | DialogEntityDecl | DialogAssertion | DialogQuery,
         *,
         max_results: int | None = None,
+        truncate_results: bool = False,
     ) -> QueryResult:
         self.turn_counter += 1
         turn_id = f"turn_{self.turn_counter}"
@@ -194,7 +222,11 @@ class Session:
             )
 
         if isinstance(stmt, DialogQuery):
-            return self._execute_query(stmt, max_results=max_results)
+            return self._execute_query(
+                stmt,
+                max_results=max_results,
+                truncate_results=truncate_results,
+            )
 
         raise ValueError(f"Unknown statement: {stmt}")
 
@@ -276,16 +308,28 @@ class Session:
             return results[-1]
         return QueryResult(query_text=dialog_text, statement_type="batch", summary="Empty dialog executed.")
 
-    def _execute_query(self, query: DialogQuery, *, max_results: int | None = None) -> QueryResult:
+    def _execute_query(
+        self,
+        query: DialogQuery,
+        *,
+        max_results: int | None = None,
+        truncate_results: bool = False,
+    ) -> QueryResult:
+        ev_state = classify_evidence_state(query.kind)
         if query.kind == "explain":
             if query.subquery is not None:
-                self._execute_query(query.subquery, max_results=max_results)
+                self._execute_query(
+                    query.subquery,
+                    max_results=max_results,
+                    truncate_results=truncate_results,
+                )
 
             if not self.last_query_result or not self.last_query_result.raw_answers:
                 return QueryResult(
                     query_text=query.raw_text or "explain",
                     statement_type="explain",
                     summary="No preceding query answer to explain.",
+                    evidence_state=ev_state,
                 )
 
             lines = ["Explanation for previous answers:"]
@@ -303,10 +347,18 @@ class Session:
                 answers=self.last_query_result.answers,
                 raw_answers=self.last_query_result.raw_answers,
                 explanation=first_explanation,
+                truncated=self.last_query_result.truncated,
+                total_count=self.last_query_result.total_count,
+                provenance_truncated=self.last_query_result.provenance_truncated,
+                evidence_state=ev_state,
             )
 
         if query.kind == "count" and query.subquery is not None:
-            inner = self._execute_query(query.subquery, max_results=max_results)
+            inner = self._execute_query(
+                query.subquery,
+                max_results=max_results,
+                truncate_results=truncate_results,
+            )
             count_val = len(inner.raw_answers)
             count_exp = Explanation(
                 rules_fired=["count_aggregation"],
@@ -330,6 +382,10 @@ class Session:
                 ],
                 raw_answers=[count_ans],
                 explanation=count_exp,
+                truncated=False,
+                total_count=1,
+                provenance_truncated=False,
+                evidence_state=ev_state,
             )
             self.last_query_result = q_res
             return q_res
@@ -346,6 +402,7 @@ class Session:
             timeout_seconds=float(self.timeout_seconds),
             max_inferences=int(self.max_inferences),
             max_results=max_results,
+            truncate_results=truncate_results,
         )
 
         res = self.reasoner.query(self.model, spec)
@@ -355,9 +412,16 @@ class Session:
             else float("inf")
         )
         formatted_answers = []
+        prov_truncated = False
         for a in res.answers:
             if time.monotonic() > deadline:
                 raise QueryTimeoutError("Query exceeded timeout limit during answer formatting")
+            if (
+                len(a.explanation.provenance_assertions) > 10
+                or len(a.explanation.path) > 50
+                or len(a.explanation.fact_ids) > 50
+            ):
+                prov_truncated = True
             prov_slice = a.explanation.provenance_assertions[:10]
             formatted_answers.append(
                 {
@@ -379,6 +443,10 @@ class Session:
             answers=formatted_answers,
             raw_answers=res.answers,
             explanation=res.answers[0].explanation if res.answers else None,
+            truncated=res.truncated,
+            total_count=res.total_count if res.total_count is not None else len(res.answers),
+            provenance_truncated=prov_truncated,
+            evidence_state=ev_state,
         )
         self.last_query_result = q_res
         return q_res
@@ -465,13 +533,24 @@ class Engine:
             backends.append("prolog")
         return backends
 
-    def query(self, model: OntologyModel, query_str: str, *, max_results: int | None = None) -> QueryResult:
+    def query(
+        self,
+        model: OntologyModel,
+        query_str: str,
+        *,
+        max_results: int | None = None,
+        truncate_results: bool = False,
+    ) -> QueryResult:
         reasoner: Reasoner | None = None
         if max_results is not None:
             prolog = PrologReasoner(max_results=max_results)
             reasoner = prolog if prolog.is_available else PythonReasoner(max_results=max_results)
         session = Session(model=model, reasoner=reasoner)
-        results = session.execute(query_str)
+        results = session.execute(
+            query_str,
+            max_results=max_results,
+            truncate_results=truncate_results,
+        )
         if results:
             return results[-1]
         return QueryResult(

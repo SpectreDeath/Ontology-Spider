@@ -135,6 +135,7 @@ class PrologReasoner:
             to = spec.timeout_seconds
             mi = spec.max_inferences
             spec_cap = spec.max_results
+            eff_truncate = spec.truncate_results
         else:
             g_type = str(spec)
             s = subject
@@ -146,6 +147,7 @@ class PrologReasoner:
             to = timeout_seconds
             mi = max_inferences
             spec_cap = kwargs.get("max_results")
+            eff_truncate = bool(kwargs.get("truncate_results", False))
 
         with self._lock:
             return self._execute_under_lock(
@@ -160,6 +162,7 @@ class PrologReasoner:
                 timeout_seconds=to,
                 max_inferences=mi,
                 max_results=spec_cap,
+                truncate_results=eff_truncate,
             )
 
     def _execute_under_lock(
@@ -175,6 +178,7 @@ class PrologReasoner:
         max_inferences: int,
         filter_attributes: dict[str, Any] | None = None,
         max_results: int | None = None,
+        truncate_results: bool = False,
     ) -> ReasonerResult:
         model_uuid = getattr(model, "uuid", str(id(model)))
         cache_key = (model_uuid, getattr(model, "version", 0))
@@ -317,7 +321,7 @@ class PrologReasoner:
         eff_cap = max_results if max_results is not None else self.max_results
         if isinstance(eff_cap, bool) or not isinstance(eff_cap, int) or eff_cap <= 0:
             raise ValueError("max_results must be a positive integer")
-        if len(raw_answers) > eff_cap:
+        if not truncate_results and len(raw_answers) > eff_cap:
             raise PrologExecutionError(
                 f"Query result count ({len(raw_answers)}) exceeds max_results cap ({eff_cap})."
             )
@@ -352,8 +356,16 @@ class PrologReasoner:
             )
             answers.append(ReasonerAnswer(value=val, explanation=explanation))
 
+        total_count = len(answers)
+        was_truncated = False
+        if total_count > eff_cap:
+            answers = answers[:eff_cap]
+            was_truncated = True
+
         return ReasonerResult(
             query_goal=goal_str,
             answers=answers,
             raw_response=data,
+            truncated=was_truncated,
+            total_count=total_count,
         )
